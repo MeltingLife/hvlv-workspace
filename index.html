@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
+<title>HVLV Workspace</title>
+
+<!-- Tailwind (CDN, pas de build) -->
+<script src="https://cdn.tailwindcss.com"></script>
+
+<!-- React + Babel (pas de build) -->
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<!-- Firebase (compat, simple à utiliser sans build) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+  body { background:#0B0F14; }
+  ::-webkit-scrollbar { width: 8px; }
+  ::-webkit-scrollbar-thumb { background:#22313F; border-radius:4px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo } = React;
+
+/* ============================================================
+   1) CONFIG FIREBASE — à remplacer par TA config (voir guide)
+   ============================================================ */
+const firebaseConfig = {
+  apiKey: "REMPLACE_MOI",
+  authDomain: "REMPLACE_MOI.firebaseapp.com",
+  projectId: "REMPLACE_MOI",
+  storageBucket: "REMPLACE_MOI.appspot.com",
+  messagingSenderId: "REMPLACE_MOI",
+  appId: "REMPLACE_MOI",
+};
+
+const app = firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.firestore();
+
+/* ============================================================
+   Tokens & petits composants (thème "circuit")
+   ============================================================ */
+const STATUS_CARTE = {
+  "En cours": "#4FA3E0",
+  "Bloqué": "#E2635C",
+  "En validation": "#C9A6F2",
+  "Terminé": "#52C97B",
+};
+const STATUS_SAV = { "Ouvert": "#E2635C", "En cours": "#4FA3E0", "Résolu": "#52C97B" };
+const TYPE_LOG = { "Problème": "#E2635C", "Correction": "#4FA3E0", "Validation": "#52C97B", "Note": "#7E93A3" };
+
+function uid() { return Math.random().toString(36).slice(2, 10); }
+function todayISO() { return new Date().toISOString().slice(0, 10); }
+function fmtDate(iso) {
+  if (!iso) return "";
+  return new Date(iso + "T00:00:00").toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" });
+}
+function daysUntil(iso) {
+  const today = new Date(todayISO() + "T00:00:00");
+  const target = new Date(iso + "T00:00:00");
+  return Math.round((target - today) / 86400000);
+}
+
+// icônes SVG minimalistes (pas de dépendance externe)
+const Icon = ({ path, size = 15, className = "", style }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+       strokeLinecap="round" strokeLinejoin="round" className={className} style={style}>
+    <path d={path} />
+  </svg>
+);
+const ICONS = {
+  plus: "M12 5v14M5 12h14",
+  x: "M18 6 6 18M6 6l18 12",
+  chevronDown: "m6 9 6 6 6-6",
+  chevronRight: "m9 18 6-6-6-6",
+  trash: "M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m2 0v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V6h12Z",
+  alert: "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0ZM12 9v4m0 4h.01",
+  check: "M22 11.08V12a10 10 0 1 1-5.93-9.14M22 4 12 14.01l-3-3",
+  clock: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Zm0-14v6l4 2",
+  bell: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M13.73 21a2 2 0 0 1-3.46 0",
+  wrench: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94Z",
+  cpu: "M9 3v2m6-2v2M9 19v2m6-2v2M3 9h2M3 15h2M19 9h2M19 15h2M9 9h6v6H9z M7 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
+  zap: "M13 2 3 14h9l-1 8 10-12h-9l1-8Z",
+  logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9",
+};
+
+function TraceFrame({ children, accent = "#43D8C4", className = "" }) {
+  return (
+    <div className={`relative ${className}`}>
+      <span className="absolute -top-[1px] -left-[1px] w-3 h-3 border-t-2 border-l-2 rounded-tl-sm pointer-events-none" style={{ borderColor: accent }} />
+      <span className="absolute -bottom-[1px] -right-[1px] w-3 h-3 border-b-2 border-r-2 rounded-br-sm pointer-events-none" style={{ borderColor: accent }} />
+      {children}
+    </div>
+  );
+}
+function SectionLabel({ children }) {
+  return (
+    <div className="flex items-center gap-2 mb-4">
+      <span className="w-1.5 h-1.5 rounded-full bg-[#43D8C4]" />
+      <span className="text-[11px] tracking-[0.18em] uppercase text-[#7E93A3]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>{children}</span>
+      <span className="flex-1 h-px bg-[#22313F]" />
+    </div>
+  );
+}
+function Badge({ text, color }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium"
+      style={{ color, backgroundColor: color + "1A", border: `1px solid ${color}40`, fontFamily: "'JetBrains Mono', monospace" }}>
+      <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: color }} />{text}
+    </span>
+  );
+}
+function Field({ label, children }) {
+  return <label className="block"><span className="block text-[11px] uppercase tracking-wider text-[#7E93A3] mb-1.5">{label}</span>{children}</label>;
+}
+const inputCls = "w-full bg-[#0B0F14] border border-[#22313F] rounded-md px-3 py-2 text-sm text-[#E7EEF3] placeholder-[#4B5C6B] focus:outline-none focus:ring-1 focus:ring-[#43D8C4] focus:border-[#43D8C4] transition-colors";
+function Btn({ children, onClick, variant = "primary", type = "button", className = "" }) {
+  const base = "inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-medium transition-colors";
+  const variants = {
+    primary: "bg-[#43D8C4] text-[#0B0F14] hover:bg-[#5EE3D1]",
+    ghost: "bg-transparent text-[#7E93A3] hover:text-[#E7EEF3] hover:bg-[#182028]",
+    danger: "bg-transparent text-[#E2635C] hover:bg-[#E2635C1A]",
+  };
+  return <button type={type} onClick={onClick} className={`${base} ${variants[variant]} ${className}`}>{children}</button>;
+}
+
+/* ============================================================
+   ÉCRAN DE CONNEXION
+   ============================================================ */
+function LoginScreen() {
+  const [mode, setMode] = useState("login"); // login | signup
+  const [email, setEmail] = useState("");
+  const [pwd, setPwd] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e) {
+    e.preventDefault();
+    setErr(""); setBusy(true);
+    try {
+      if (mode === "login") await auth.signInWithEmailAndPassword(email, pwd);
+      else await auth.createUserWithEmailAndPassword(email, pwd);
+    } catch (e2) {
+      setErr(e2.message.replace("Firebase: ", ""));
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <div className="min-h-screen bg-[#0B0F14] flex items-center justify-center px-4" style={{ fontFamily: "'Inter', sans-serif" }}>
+      <TraceFrame className="w-full max-w-sm">
+        <form onSubmit={submit} className="bg-[#121920] border border-[#22313F] rounded-lg p-6 space-y-4">
+          <div className="flex items-center gap-2 mb-2">
+            <Icon path={ICONS.zap} size={18} className="text-[#43D8C4]" />
+            <h1 className="text-base font-semibold text-[#E7EEF3]" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>HVLV Workspace</h1>
+          </div>
+          <Field label="Email">
+            <input className={inputCls} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          </Field>
+          <Field label="Mot de passe">
+            <input className={inputCls} type="password" required minLength={6} value={pwd} onChange={(e) => setPwd(e.target.value)} />
+          </Field>
+          {err && <p className="text-xs text-[#E2635C]">{err}</p>}
+          <Btn type="submit" className="w-full justify-center">{busy ? "..." : mode === "login" ? "Se connecter" : "Créer mon compte"}</Btn>
+          <button type="button" onClick={() => setMode(mode === "login" ? "signup" : "login")} className="text-xs text-[#7E93A3] hover:text-[#43D8C4] w-full text-center">
+            {mode === "login" ? "Pas encore de compte ? Créer un compte" : "Déjà un compte ? Se connecter"}
+          </button>
+        </form>
+      </TraceFrame>
+    </div>
+  );
+}
+
+/* ============================================================
+   CARTES
+   ============================================================ */
+function CartesTab({ boards, setBoards }) {
+  const [showForm, setShowForm] = useState(false);
+  const [expanded, setExpanded] = useState({});
+  const [newBoard, setNewBoard] = useState({ ref: "", nom: "", statut: "En cours", description: "" });
+  const [logDraft, setLogDraft] = useState({});
+
+  function addBoard(e) {
+    e.preventDefault();
+    if (!newBoard.ref.trim() || !newBoard.nom.trim()) return;
+    const board = { id: uid(), ...newBoard, logs: [], createdAt: todayISO() };
+    setBoards([board, ...boards]);
+    setNewBoard({ ref: "", nom: "", statut: "En cours", description: "" });
+    setShowForm(false);
+    setExpanded((s) => ({ ...s, [board.id]: true }));
+  }
+  function deleteBoard(id) { setBoards(boards.filter((b) => b.id !== id)); }
+  function updateStatut(id, statut) { setBoards(boards.map((b) => (b.id === id ? { ...b, statut } : b))); }
+  function addLog(boardId) {
+    const draft = logDraft[boardId];
+    if (!draft || !draft.note?.trim()) return;
+    const entry = { id: uid(), date: draft.date || todayISO(), type: draft.type || "Note", note: draft.note };
+    setBoards(boards.map((b) => (b.id === boardId ? { ...b, logs: [entry, ...(b.logs || [])] } : b)));
+    setLogDraft((s) => ({ ...s, [boardId]: { date: todayISO(), type: "Note", note: "" } }));
+  }
+  function deleteLog(boardId, logId) {
+    setBoards(boards.map((b) => (b.id === boardId ? { ...b, logs: b.logs.filter((l) => l.id !== logId) } : b)));
+  }
+
+  return (
+    <div>
+      <SectionLabel>{boards.length} carte{boards.length !== 1 ? "s" : ""} suivie{boards.length !== 1 ? "s" : ""}</SectionLabel>
+      <Btn onClick={() => setShowForm((s) => !s)} className="mb-5">
+        <Icon path={showForm ? ICONS.x : ICONS.plus} size={15} />{showForm ? "Annuler" : "Nouvelle carte"}
+      </Btn>
+
+      {showForm && (
+        <TraceFrame className="mb-6">
+          <form onSubmit={addBoard} className="bg-[#121920] border border-[#22313F] rounded-lg p-4 space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Référence">
+                <input className={inputCls} placeholder="ex: HVLV-P3-A2" value={newBoard.ref}
+                  onChange={(e) => setNewBoard({ ...newBoard, ref: e.target.value })} style={{ fontFamily: "'JetBrains Mono', monospace" }} />
+              </Field>
+              <Field label="Statut">
+                <select className={inputCls} value={newBoard.statut} onChange={(e) => setNewBoard({ ...newBoard, statut: e.target.value })}>
+                  {Object.keys(STATUS_CARTE).map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
+              </Field>
+            </div>
+            <Field label="Nom / désignation">
+              <input className={inputCls} placeholder="ex: Carte de commande rapprochée v2" value={newBoard.nom}
+                onChange={(e) => setNewBoard({ ...newBoard, nom: e.target.value })} />
+            </Field>
+            <Field label="Description">
+              <textarea className={inputCls} rows={2} placeholder="Contexte, fonction de la carte..." value={newBoard.description}
+                onChange={(e) => setNewBoard({ ...newBoard, description: e.target.value })} />
+            </Field>
+            <Btn type="submit">Créer la carte</Btn>
+          </form>
+        </TraceFrame>
+      )}
+
+      <div className="space-y-3">
+        {boards.length === 0 && !showForm && <p className="text-sm text-[#4B5C6B] italic py-6 text-center">Aucune carte pour l'instant.</p>}
+        {boards.map((b) => {
+          const isOpen = !!expanded[b.id];
+          const draft = logDraft[b.id] || { date: todayISO(), type: "Note", note: "" };
+          const problemCount = (b.logs || []).filter((l) => l.type === "Problème").length;
+          return (
+            <TraceFrame key={b.id}>
+              <div className="bg-[#121920] border border-[#22313F] rounded-lg overflow-hidden">
+                <div className="flex items-center gap-3 px-4 py-3 cursor-pointer hover:bg-[#182028]" onClick={() => setExpanded((s) => ({ ...s, [b.id]: !isOpen }))}>
+                  <Icon path={isOpen ? ICONS.chevronDown : ICONS.chevronRight} size={16} className="text-[#7E93A3] shrink-0" />
+                  <span className="text-[13px] text-[#43D8C4]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>{b.ref}</span>
+                  <span className="text-sm text-[#E7EEF3] font-medium flex-1 truncate">{b.nom}</span>
+                  {problemCount > 0 && <span className="text-[11px] text-[#E2635C] flex items-center gap-1"><Icon path={ICONS.alert} size={12} />{problemCount}</span>}
+                  <Badge text={b.statut} color={STATUS_CARTE[b.statut] || "#7E93A3"} />
+                </div>
+                {isOpen && (
+                  <div className="px-4 pb-4 border-t border-[#22313F] pt-3">
+                    {b.description && <p className="text-sm text-[#B3C2CC] mb-4">{b.description}</p>}
+                    <div className="flex items-center gap-2 mb-3 flex-wrap">
+                      <span className="text-[11px] uppercase tracking-wider text-[#7E93A3]">Statut :</span>
+                      {Object.keys(STATUS_CARTE).map((s) => (
+                        <button key={s} onClick={() => updateStatut(b.id, s)} className="text-[11px] px-2 py-1 rounded transition-colors"
+                          style={{ color: b.statut === s ? "#0B0F14" : STATUS_CARTE[s], backgroundColor: b.statut === s ? STATUS_CARTE[s] : STATUS_CARTE[s] + "15" }}>{s}</button>
+                      ))}
+                      <Btn variant="danger" onClick={() => deleteBoard(b.id)} className="ml-auto !px-2 !py-1"><Icon path={ICONS.trash} size={13} /></Btn>
+                    </div>
+                    <div className="bg-[#0B0F14] border border-[#22313F] rounded-md p-3 mb-4">
+                      <div className="flex gap-2 mb-2">
+                        <select className={inputCls + " !py-1.5 !text-xs w-40"} value={draft.type}
+                          onChange={(e) => setLogDraft((s) => ({ ...s, [b.id]: { ...draft, type: e.target.value } }))}>
+                          {Object.keys(TYPE_LOG).map((t) => <option key={t} value={t}>{t}</option>)}
+                        </select>
+                        <input type="date" className={inputCls + " !py-1.5 !text-xs w-40"} value={draft.date}
+                          onChange={(e) => setLogDraft((s) => ({ ...s, [b.id]: { ...draft, date: e.target.value } }))} />
+                      </div>
+                      <div className="flex gap-2">
+                        <input className={inputCls + " !py-1.5 !text-xs"} placeholder="Décris ce que tu as fait / observé..." value={draft.note}
+                          onChange={(e) => setLogDraft((s) => ({ ...s, [b.id]: { ...draft, note: e.target.value } }))}
+                          onKeyDown={(e) => e.key === "Enter" && addLog(b.id)} />
+                        <Btn onClick={() => addLog(b.id)} className="!py-1.5 shrink-0"><Icon path={ICONS.plus} size={14} />Log</Btn>
+                      </div>
+                    </div>
+                    {(b.logs || []).length > 0 ? (
+                      <div className="space-y-2">
+                        {b.logs.map((l) => (
+                          <div key={l.id} className="flex items-start gap-2.5 group">
+                            <Icon path={ICONS.clock} size={13} style={{ color: TYPE_LOG[l.type] || "#7E93A3" }} className="mt-0.5 shrink-0" />
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px]" style={{ color: TYPE_LOG[l.type] || "#7E93A3", fontFamily: "'JetBrains Mono', monospace" }}>{l.type}</span>
+                                <span className="text-[11px] text-[#4B5C6B]">{fmtDate(l.date)}</span>
+                              </div>
+                              <p className="text-sm text-[#B3C2CC]">{l.note}</p>
+                            </div>
+                            <button onClick={() => deleteLog(b.id, l.id)} className="opacity-0 group-hover:opacity-100 text-[#4B5C6B] hover:text-[#E2635C] transition-opacity">
+                              <Icon path={ICONS.x} size={13} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : <p className="text-xs text-[#4B5C6B] italic">Pas encore d'historique sur cette carte.</p>}
+                  </div>
+                )}
+              </div>
+            </TraceFrame>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   SAV / PROD
+   ============================================================ */
+function SavTab({ tickets, setTickets, boards }) {
+  const [showForm, setShowForm] = useState(false);
+  const [draft, setDraft] = useState({ client: "", type: "SAV", carteId: "", statut: "Ouvert", description: "" });
+  const [filter, setFilter] = useState("Tous");
+
+  function addTicket(e) {
+    e.preventDefault();
+    if (!draft.client.trim() || !draft.description.trim()) return;
+    setTickets([{ id: uid(), ...draft, createdAt: todayISO() }, ...tickets]);
+    setDraft({ client: "", type: "SAV", carteId: "", statut: "Ouvert", description: "" });
+    setShowForm(false);
+  }
+  function updateStatut(id, statut) { setTickets(tickets.map((t) => (t.id === id ? { ...t, statut } : t))); }
+  function del(id) { setTickets(tickets.filter((t) => t.id !== id)); }
+  const filtered = filter === "Tous" ? tickets : tickets.filter((t) => t.statut === filter);
+
+  return (
+    <div>
+      <SectionLabel>{tickets.filter((t) => t.statut !== "Résolu").length} en cours · {tickets.length} au total</SectionLabel>
+      <div className="flex items-center gap-2 mb-5 flex-wrap">
+        <Btn onClick={() => setShowForm((s) => !s)}><Icon path={showForm ? ICONS.x : ICONS.plus} size={15} />{showForm ? "Annuler" : "Nouveau ticket"}</Btn>
+        <div className="flex-1" />
+        {["Tous", "Ouvert", "En cours", "Résolu"].map((f) => (
+          <button key={f} onClick={() => setFilter(f)} className="text-[11px] px-2.5 py-1.5 rounded-md transition-colors"
+            style={{ color: filter === f ? "#0B0F14" : "#7E93A3", backgroundColor: filter === f ? "#43D8C4" : "transparent" }}>{f}</button>
+        ))}
+      </div>
+      {showForm && (
+        <TraceFrame className="mb-6">
+          <form onSubmit={addTicket} className="bg-[#121920] border border-[#22313F] rounded-lg p-4 space-y-3">
+            <div className="grid grid-cols-3 gap-3">
+              <Field label="Client"><input className={inputCls} value={draft.client} onChange={(e) => setDraft({ ...draft, client: e.target.value })} /></Field>
+              <Field label="Type">
+                <select className={inputCls} value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value })}>
+                  <option>SAV</option><option>Prod</option>
+                </select>
+              </Field>
+              <Field label="Carte liée (optionnel)">
+                <select className={inputCls} value={draft.carteId} onChange={(e) => setDraft({ ...draft, carteId: e.target.value })}>
+                  <option value="">—</option>
+                  {boards.map((b) => <option key={b.id} value={b.id}>{b.ref}</option>)}
+                </select>
+              </Field>
+            </div>
+            <Field label="Description du problème">
+              <textarea className={inputCls} rows={2} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
+            </Field>
+            <Btn type="submit">Créer le ticket</Btn>
+          </form>
+        </TraceFrame>
+      )}
+      <div className="space-y-2.5">
+        {filtered.length === 0 && <p className="text-sm text-[#4B5C6B] italic py-6 text-center">Rien à afficher ici.</p>}
+        {filtered.map((t) => {
+          const carte = boards.find((b) => b.id === t.carteId);
+          return (
+            <TraceFrame key={t.id}>
+              <div className="bg-[#121920] border border-[#22313F] rounded-lg p-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 mb-1 flex-wrap">
+                      <span className="text-sm font-medium text-[#E7EEF3]">{t.client}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wider text-[#7E93A3] border border-[#22313F]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>{t.type}</span>
+                      {carte && <span className="text-[11px] text-[#43D8C4]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>{carte.ref}</span>}
+                      <span className="text-[11px] text-[#4B5C6B] ml-auto">{fmtDate(t.createdAt)}</span>
+                    </div>
+                    <p className="text-sm text-[#B3C2CC]">{t.description}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 mt-3 pt-3 border-t border-[#1B2530]">
+                  {Object.keys(STATUS_SAV).map((s) => (
+                    <button key={s} onClick={() => updateStatut(t.id, s)} className="text-[11px] px-2 py-1 rounded transition-colors"
+                      style={{ color: t.statut === s ? "#0B0F14" : STATUS_SAV[s], backgroundColor: t.statut === s ? STATUS_SAV[s] : STATUS_SAV[s] + "15" }}>{s}</button>
+                  ))}
+                  <Btn variant="danger" onClick={() => del(t.id)} className="ml-auto !px-2 !py-1"><Icon path={ICONS.trash} size={13} /></Btn>
+                </div>
+              </div>
+            </TraceFrame>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   RAPPELS
+   ============================================================ */
+function RappelsTab({ reminders, setReminders, boards }) {
+  const [showForm, setShowForm] = useState(false);
+  const [draft, setDraft] = useState({ titre: "", echeance: todayISO(), note: "", carteId: "" });
+
+  function addReminder(e) {
+    e.preventDefault();
+    if (!draft.titre.trim() || !draft.echeance) return;
+    setReminders([{ id: uid(), ...draft, done: false }, ...reminders]);
+    setDraft({ titre: "", echeance: todayISO(), note: "", carteId: "" });
+    setShowForm(false);
+  }
+  function toggleDone(id) { setReminders(reminders.map((r) => (r.id === id ? { ...r, done: !r.done } : r))); }
+  function del(id) { setReminders(reminders.filter((r) => r.id !== id)); }
+  const sorted = useMemo(() => [...reminders].sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    return new Date(a.echeance) - new Date(b.echeance);
+  }), [reminders]);
+
+  return (
+    <div>
+      <SectionLabel>{reminders.filter((r) => !r.done).length} rappel(s) actif(s)</SectionLabel>
+      <Btn onClick={() => setShowForm((s) => !s)} className="mb-5"><Icon path={showForm ? ICONS.x : ICONS.plus} size={15} />{showForm ? "Annuler" : "Nouveau rappel"}</Btn>
+      {showForm && (
+        <TraceFrame className="mb-6">
+          <form onSubmit={addReminder} className="bg-[#121920] border border-[#22313F] rounded-lg p-4 space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Titre">
+                <input className={inputCls} placeholder="ex: Relancer fournisseur composant X" value={draft.titre} onChange={(e) => setDraft({ ...draft, titre: e.target.value })} />
+              </Field>
+              <Field label="Échéance">
+                <input type="date" className={inputCls} value={draft.echeance} onChange={(e) => setDraft({ ...draft, echeance: e.target.value })} />
+              </Field>
+            </div>
+            <Field label="Carte liée (optionnel)">
+              <select className={inputCls} value={draft.carteId} onChange={(e) => setDraft({ ...draft, carteId: e.target.value })}>
+                <option value="">—</option>
+                {boards.map((b) => <option key={b.id} value={b.id}>{b.ref}</option>)}
+              </select>
+            </Field>
+            <Field label="Note">
+              <textarea className={inputCls} rows={2} value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
+            </Field>
+            <Btn type="submit">Créer le rappel</Btn>
+          </form>
+        </TraceFrame>
+      )}
+      <div className="space-y-2.5">
+        {sorted.length === 0 && <p className="text-sm text-[#4B5C6B] italic py-6 text-center">Aucun rappel programmé.</p>}
+        {sorted.map((r) => {
+          const d = daysUntil(r.echeance);
+          const carte = boards.find((b) => b.id === r.carteId);
+          let statusColor = "#7E93A3", statusText = `dans ${d} j`;
+          if (r.done) { statusColor = "#52C97B"; statusText = "fait"; }
+          else if (d < 0) { statusColor = "#E2635C"; statusText = `en retard (${Math.abs(d)} j)`; }
+          else if (d === 0) { statusColor = "#F0A868"; statusText = "aujourd'hui"; }
+          else if (d <= 3) { statusColor = "#F0A868"; }
+          return (
+            <TraceFrame key={r.id} accent={statusColor}>
+              <div className={`bg-[#121920] border border-[#22313F] rounded-lg p-4 flex items-start gap-3 ${r.done ? "opacity-50" : ""}`}>
+                <button onClick={() => toggleDone(r.id)} className="mt-0.5 shrink-0" style={{ color: r.done ? "#52C97B" : "#4B5C6B" }}>
+                  <Icon path={ICONS.check} size={18} />
+                </button>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap mb-0.5">
+                    <span className={`text-sm font-medium text-[#E7EEF3] ${r.done ? "line-through" : ""}`}>{r.titre}</span>
+                    {carte && <span className="text-[11px] text-[#43D8C4]" style={{ fontFamily: "'JetBrains Mono', monospace" }}>{carte.ref}</span>}
+                  </div>
+                  {r.note && <p className="text-sm text-[#B3C2CC] mb-1">{r.note}</p>}
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="text-[#4B5C6B]">{fmtDate(r.echeance)}</span>
+                    <span style={{ color: statusColor, fontFamily: "'JetBrains Mono', monospace" }}>{statusText}</span>
+                  </div>
+                </div>
+                <button onClick={() => del(r.id)} className="text-[#4B5C6B] hover:text-[#E2635C] transition-colors shrink-0"><Icon path={ICONS.trash} size={14} /></button>
+              </div>
+            </TraceFrame>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   APP (après connexion) — sync Firestore
+   ============================================================ */
+function Dashboard({ user }) {
+  const [tab, setTab] = useState("cartes");
+  const [boards, setBoards] = useState([]);
+  const [tickets, setTickets] = useState([]);
+  const [reminders, setReminders] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [saveState, setSaveState] = useState("idle");
+
+  const docRef = db.collection("workspaces").doc(user.uid);
+
+  useEffect(() => {
+    const unsub = docRef.onSnapshot((snap) => {
+      const data = snap.data() || {};
+      setBoards(data.boards || []);
+      setTickets(data.tickets || []);
+      setReminders(data.reminders || []);
+      setLoaded(true);
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+    setSaveState("saving");
+    const t = setTimeout(async () => {
+      try {
+        await docRef.set({ boards, tickets, reminders }, { merge: true });
+        setSaveState("saved");
+      } catch (e) { console.error(e); setSaveState("error"); }
+    }, 500);
+    return () => clearTimeout(t);
+  }, [boards, tickets, reminders, loaded]);
+
+  const nbRappelsUrgents = reminders.filter((r) => !r.done && daysUntil(r.echeance) <= 3).length;
+  const nbTicketsOuverts = tickets.filter((t) => t.statut !== "Résolu").length;
+  const tabs = [
+    { id: "cartes", label: "Cartes", icon: ICONS.cpu, badge: boards.length || null },
+    { id: "sav", label: "SAV & Prod", icon: ICONS.wrench, badge: nbTicketsOuverts || null },
+    { id: "rappels", label: "Rappels", icon: ICONS.bell, badge: nbRappelsUrgents || null, urgent: nbRappelsUrgents > 0 },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#0B0F14] text-[#E7EEF3]" style={{ fontFamily: "'Inter', sans-serif" }}>
+      <div className="border-b border-[#182028] px-4 sm:px-6 py-5">
+        <div className="max-w-4xl mx-auto flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-md bg-[#121920] border border-[#22313F] flex items-center justify-center">
+              <Icon path={ICONS.zap} size={18} className="text-[#43D8C4]" />
+            </div>
+            <div>
+              <h1 className="text-lg font-semibold tracking-tight leading-none" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>HVLV Workspace</h1>
+              <p className="text-[11px] text-[#4B5C6B] mt-1" style={{ fontFamily: "'JetBrains Mono', monospace" }}>dev hardware · convertisseurs HVLV</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="text-[11px] text-[#4B5C6B] hidden sm:flex items-center gap-1.5" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
+              <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: saveState === "error" ? "#E2635C" : "#52C97B" }} />
+              {saveState === "saving" ? "sauvegarde..." : saveState === "error" ? "erreur" : "à jour"}
+            </div>
+            <button onClick={() => auth.signOut()} className="text-[#7E93A3] hover:text-[#E2635C] transition-colors" title="Se déconnecter">
+              <Icon path={ICONS.logout} size={17} />
+            </button>
+          </div>
+        </div>
+      </div>
+      <div className="border-b border-[#182028] px-4 sm:px-6 overflow-x-auto">
+        <div className="max-w-4xl mx-auto flex gap-1">
+          {tabs.map((t) => {
+            const active = tab === t.id;
+            return (
+              <button key={t.id} onClick={() => setTab(t.id)} className="relative flex items-center gap-2 px-4 py-3 text-sm transition-colors whitespace-nowrap" style={{ color: active ? "#E7EEF3" : "#7E93A3" }}>
+                <Icon path={t.icon} size={15} />{t.label}
+                {t.badge ? <span className="text-[10px] px-1.5 rounded-full" style={{ color: t.urgent ? "#0B0F14" : "#7E93A3", backgroundColor: t.urgent ? "#F0A868" : "#182028" }}>{t.badge}</span> : null}
+                {active && <span className="absolute bottom-0 left-4 right-4 h-[2px] bg-[#43D8C4]" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+        {!loaded ? <p className="text-sm text-[#4B5C6B]">Chargement...</p> : (
+          <>
+            {tab === "cartes" && <CartesTab boards={boards} setBoards={setBoards} />}
+            {tab === "sav" && <SavTab tickets={tickets} setTickets={setTickets} boards={boards} />}
+            {tab === "rappels" && <RappelsTab reminders={reminders} setReminders={setReminders} boards={boards} />}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================
+   ROOT — gère l'état de connexion
+   ============================================================ */
+function Root() {
+  const [user, setUser] = useState(undefined); // undefined = chargement, null = déconnecté
+
+  useEffect(() => auth.onAuthStateChanged(setUser), []);
+
+  if (user === undefined) {
+    return <div className="min-h-screen bg-[#0B0F14] flex items-center justify-center text-[#4B5C6B] text-sm">Chargement...</div>;
+  }
+  if (!user) return <LoginScreen />;
+  return <Dashboard user={user} />;
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<Root />);
+</script>
+</body>
+</html>
